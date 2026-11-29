@@ -24,6 +24,8 @@ When a conversation is permanently deleted, the plugin stops its registered back
 
 Each conversation folder contains `.dsh-session-folder.json` with the session id, title, archive state and junction path so the folder can be recovered after a restart.
 
+The plugin also keeps a durable registry at `%PUBLIC%\dsh-session-folders\sessions\<session-id>.json`. After a DSH restart, plugin reload or long-session resume, the registry lets the plugin recognize the conversation and restore its folder and ASCII junction before the system prompt is assembled, even when the in-memory managed-session set is empty.
+
 ## License
 
 MIT

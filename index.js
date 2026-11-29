@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readdir, readlink, rename, rm, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -8,6 +8,7 @@ const execFileAsync = promisify(execFile)
 const MARKER = '.dsh-session-folder.json'
 const INITIAL_TITLE = '新对话'
 const TITLE_LIMIT = 80
+const REGISTRY_SCHEMA = 1
 
 /** @type {Map<string, string>} session id -> real conversation folder */
 const folderBySession = new Map()
@@ -191,13 +192,17 @@ async function findExistingFolder(workspacePath, sessionId) {
 }
 
 async function findFolderAnywhere(ctx, sessionId) {
-  const remembered = folderBySession.get(sessionId)
+  const registry = await readSessionRegistry(sessionId)
+  const remembered = folderBySession.get(sessionId) ?? registry?.folder
   if (remembered && await isDirectory(remembered)) return remembered
   let list = []
   try {
     list = ctx?.workspaceRegistry?.list?.() ?? []
   } catch {
     return undefined
+  }
+  if (registry?.workspace && !list.some(workspace => samePath(workspace?.path, registry.workspace))) {
+    list = [...list, { path: registry.workspace }]
   }
   for (const workspace of list) {
     const found = await findExistingFolder(workspace.path, sessionId)
@@ -215,6 +220,50 @@ function aliasRoot() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
   candidates.push(path.join(localAppData, 'dsh-session-folders', 'aliases'))
   return candidates.find(candidate => /^[\x20-\x7e]+$/.test(candidate)) ?? candidates[candidates.length - 1]
+}
+
+function registryRoot() {
+  return path.join(path.dirname(aliasRoot()), 'sessions')
+}
+
+function registryPath(sessionId) {
+  return path.join(registryRoot(), `${sessionId}.json`)
+}
+
+async function readSessionRegistry(sessionId) {
+  try {
+    const value = JSON.parse(await readFile(registryPath(sessionId), 'utf8'))
+    if (value?.schema !== REGISTRY_SCHEMA || value?.sessionId !== sessionId) return undefined
+    if (typeof value.workspace !== 'string' || typeof value.folder !== 'string') return undefined
+    return value
+  } catch {
+    return undefined
+  }
+}
+
+async function writeSessionRegistry(sessionId, data) {
+  try {
+    await mkdir(registryRoot(), { recursive: true })
+    const payload = {
+      ...data,
+      schema: REGISTRY_SCHEMA,
+      sessionId,
+      updatedAt: new Date().toISOString(),
+    }
+    await writeFile(registryPath(sessionId), `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+    return payload
+  } catch (error) {
+    logger(undefined, 'warn', `dsh-session-folders: could not write session registry: ${String(error)}`)
+    return undefined
+  }
+}
+
+async function removeSessionRegistry(sessionId) {
+  try {
+    await rm(registryPath(sessionId), { force: true })
+  } catch (error) {
+    logger(undefined, 'warn', `dsh-session-folders: could not remove session registry: ${String(error)}`)
+  }
 }
 
 async function removeAlias(sessionId) {
@@ -340,15 +389,21 @@ function isSessionArchived(ctx, sessionId) {
 }
 
 async function ensureConversationFolder(ctx, session, create) {
-  const workspace = workspaceOf(ctx, session)
-  if (!workspace) return undefined
   const sessionId = session.id
+  const registry = await readSessionRegistry(sessionId)
+  const workspace = workspaceOf(ctx, session)
+  const workspacePath = workspace?.path ?? registry?.workspace
+  if (!workspacePath) return undefined
   const title = titleOf(ctx, session)
   let folder = folderBySession.get(sessionId)
-  if (!folder || !await isDirectory(folder)) folder = await findExistingFolder(workspace.path, sessionId)
+  if (!folder || !await isDirectory(folder)) {
+    folder = registry?.folder && await isDirectory(registry.folder)
+      ? registry.folder
+      : await findExistingFolder(workspacePath, sessionId)
+  }
   if (!folder) {
-    if (!create) return undefined
-    folder = await allocateFolder(workspace.path, sessionId, title)
+    if (!create && !registry) return undefined
+    folder = await allocateFolder(workspacePath, sessionId, title)
     await mkdir(folder, { recursive: true })
   }
   folder = await syncFolderName(folder, sessionId, title, path.join(aliasRoot(), sessionId))
@@ -356,9 +411,19 @@ async function ensureConversationFolder(ctx, session, create) {
   // unarchive event owns making it visible again.
   if (!isSessionArchived(ctx, sessionId)) await setHidden(folder, false)
   const alias = await ensureAlias(sessionId, folder)
+  const archived = isSessionArchived(ctx, sessionId)
   folderBySession.set(sessionId, folder)
   titleBySession.set(sessionId, title)
-  await writeMarker(folder, sessionId, title, false, alias)
+  await writeMarker(folder, sessionId, title, archived, alias)
+  const needsRegistryWrite = !registry
+    || !samePath(registry.folder, folder)
+    || !samePath(registry.workspace, workspacePath)
+    || !samePath(registry.alias, alias)
+    || registry.title !== title
+    || Boolean(registry.archived) !== archived
+  if (needsRegistryWrite) {
+    await writeSessionRegistry(sessionId, { workspace: workspacePath, folder, title, alias, archived })
+  }
   await pointWorkingDirectory(ctx, session, alias)
   logger(ctx, 'info', `dsh-session-folders: conversation ${sessionId} runs in ${JSON.stringify(alias)} -> ${JSON.stringify(folder)}`)
   return { folder, alias }
@@ -475,13 +540,15 @@ async function deleteConversationFolder(ctx, sessionId) {
     folderBySession.delete(sessionId)
     titleBySession.delete(sessionId)
     managedSessions.delete(sessionId)
+    await removeSessionRegistry(sessionId)
     logger(ctx, 'info', `dsh-session-folders: deleted conversation folder for ${sessionId}`)
   }
 }
 
 async function removeEmptyConversationFolder(ctx, sessionId) {
   if (pluginClosing || activeTurns.has(sessionId)) return
-  if (!managedSessions.has(sessionId) || isSessionArchived(ctx, sessionId)) return
+  const registry = await readSessionRegistry(sessionId)
+  if ((!managedSessions.has(sessionId) && !registry) || isSessionArchived(ctx, sessionId)) return
   if (hasActiveSessionJobs(ctx, sessionId)) return
   const folder = await findFolderAnywhere(ctx, sessionId)
   if (!folder) {
@@ -505,7 +572,7 @@ async function removeEmptyConversationFolder(ctx, sessionId) {
 }
 
 function scheduleEmptyCleanup(ctx, sessionId) {
-  if (pluginClosing || !managedSessions.has(sessionId)) return
+  if (pluginClosing) return
   const previous = emptyCleanupTimers.get(sessionId)
   if (previous) clearTimeout(previous)
   const timer = setTimeout(() => {
@@ -520,7 +587,8 @@ function scheduleEmptyCleanup(ctx, sessionId) {
 async function handlePreStep(ctx, agent) {
   const session = agent?.session
   if (!session || session.header?.origin === 'subagent') return
-  if (!managedSessions.has(session.id) || isSessionArchived(ctx, session.id)) return
+  const registry = await readSessionRegistry(session.id)
+  if ((!managedSessions.has(session.id) && !registry) || isSessionArchived(ctx, session.id)) return
   await withLock(session.id, () => ensureConversationFolder(ctx, session, true))
 }
 
@@ -535,8 +603,9 @@ async function handlePreStep(ctx, agent) {
 async function handleWorkingDirectoryAccess(ctx, request, next) {
   if (request?.path === null) {
     const session = request?.agent?.session
+    const registry = session ? await readSessionRegistry(session.id) : undefined
     if (session && session.header?.origin !== 'subagent'
-      && managedSessions.has(session.id) && !isSessionArchived(ctx, session.id)) {
+      && (managedSessions.has(session.id) || registry) && !isSessionArchived(ctx, session.id)) {
       try {
         await withLock(session.id, () => ensureConversationFolder(ctx, session, true))
       } catch (error) {
@@ -608,8 +677,9 @@ async function handleAgentCreated(ctx, agent, source) {
   } catch {
     previousDirectory = undefined
   }
-  const managedAlias = typeof previousDirectory === 'string'
-    && samePath(previousDirectory, path.join(aliasRoot(), session.id))
+  const registry = await readSessionRegistry(session.id)
+  const managedAlias = registry !== undefined || (typeof previousDirectory === 'string'
+    && samePath(previousDirectory, path.join(aliasRoot(), session.id)))
   const create = source !== 'resume' || managedAlias
   let result
   // A workspace added just before the first conversation may not be visible in
@@ -639,6 +709,9 @@ async function handleTitle(ctx, session, event) {
     const effectiveAlias = await ensureAlias(session.id, folder)
     folderBySession.set(session.id, folder)
     await writeMarker(folder, session.id, title, false, effectiveAlias)
+    await writeSessionRegistry(session.id, {
+      workspace: workspace.path, folder, title, alias: effectiveAlias, archived: false,
+    })
     await pointWorkingDirectory(ctx, session, effectiveAlias)
   })
 }
@@ -651,6 +724,9 @@ async function handleArchived(ctx, sessionId) {
     await setHidden(folder, true)
     const title = titleBySession.get(sessionId) ?? path.basename(folder).replace(new RegExp(`-${sessionId}$`), '')
     await writeMarker(folder, sessionId, title, true, path.join(aliasRoot(), sessionId))
+    await writeSessionRegistry(sessionId, {
+      workspace: path.dirname(folder), folder, title, alias: path.join(aliasRoot(), sessionId), archived: true,
+    })
     logger(ctx, 'info', `dsh-session-folders: hid archived conversation folder ${JSON.stringify(folder)}`)
   })
 }
@@ -665,6 +741,9 @@ async function handleUnarchiving(ctx, sessionId) {
     folderBySession.set(sessionId, folder)
     managedSessions.add(sessionId)
     await writeMarker(folder, sessionId, title, false, alias)
+    await writeSessionRegistry(sessionId, {
+      workspace: path.dirname(folder), folder, title, alias, archived: false,
+    })
     logger(ctx, 'info', `dsh-session-folders: restored conversation folder ${JSON.stringify(folder)}`)
   })
 }
