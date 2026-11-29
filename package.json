@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-folders",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Give every DSH conversation its own workspace subfolder, keep it renamed with the conversation, hide it when archived, clean it up when deleted, remove empty folders after a turn and recreate them on the next turn, and avoid non-ASCII path breakage through an ASCII junction.",
   "type": "module",
   "main": "./index.js",

@@ -678,8 +678,15 @@ async function handleAgentCreated(ctx, agent, source) {
     previousDirectory = undefined
   }
   const registry = await readSessionRegistry(session.id)
-  const managedAlias = registry !== undefined || (typeof previousDirectory === 'string'
-    && samePath(previousDirectory, path.join(aliasRoot(), session.id)))
+  // Adopt folders created by an older plugin version that did not have the
+  // durable registry yet, so a resume repairs the session instead of leaving
+  // it on the workspace root forever.
+  const existingFolder = !registry && source === 'resume'
+    ? await findFolderAnywhere(ctx, session.id)
+    : undefined
+  const managedAlias = registry !== undefined || existingFolder !== undefined
+    || (typeof previousDirectory === 'string'
+      && samePath(previousDirectory, path.join(aliasRoot(), session.id)))
   const create = source !== 'resume' || managedAlias
   let result
   // A workspace added just before the first conversation may not be visible in
