@@ -75,6 +75,7 @@ DSH 自动生成标题，或者你手动重命名对话之后，文件夹会同�
 | 取消归档 | 去掉隐藏属性，重建 ASCII junction，对话可以继续在原文件夹里工作。 |
 | 删除对话 | 先停止该会话的后台任务，并尝试停止命令行中引用了该文件夹或 junction 的进程，然后删除 junction 和真实文件夹。只有确认会话持久化记录与工作区登记都已消失后才执行，避免把“Host 退出”误判成删除。 |
 | 空回合结束 | 如果一轮对话结束后，文件夹里除了内部标记 `.dsh-session-folder.json` 没有任何文件，就删除空文件夹和 junction。 |
+| 重启后恢复 | 如果 DSH 在空回合后的 600ms 清理执行前退出，重新打开并恢复该对话时会再次调度空文件夹清理。 |
 | 下一次发送 | 在下一次系统提示组装、模型调用和工具执行之前，自动重建文件夹与 junction；即使上一轮刚被清空，也不会把工作目录退回工作区根目录。 |
 | 非空文件夹 | 只要文件夹里出现任意一个文件，空清理就不会删除它，后续对话继续使用。 |
 | 子代理会话 | 子代理不单独创建文件夹，避免一个对话下出现大量无关目录。 |
@@ -162,7 +163,7 @@ The plugin also solves a common problem with non-ASCII workspace paths: the conv
 - **Title sync** — renames the folder in place when DSH generates a title or the user renames the conversation.
 - **Archive / unarchive** — hides the real folder with the Windows hidden attribute and removes the junction on archive; unhides and recreates the junction on unarchive.
 - **Delete cleanup** — stops the session's background jobs and matching processes, removes the junction, and recursively deletes the conversation folder after the session is permanently deleted.
-- **Empty-turn cleanup** — if a turn ends with no user files (only `.dsh-session-folder.json`), the empty folder and junction are removed. The next turn recreates both during working-directory validation, before the system prompt, model call, and tools run. A folder containing any file is kept.
+- **Empty-turn cleanup** — if a turn ends with no user files (only `.dsh-session-folder.json`), the empty folder and junction are removed. The next turn recreates both during working-directory validation, before the system prompt, model call, and tools run. A folder containing any file is kept. If DSH exits before the cleanup timer runs, the next resume schedules the cleanup again.
 - **Non-ASCII path compatibility** — the effective working directory is an ASCII junction pointing at the real conversation folder. Files still live in the real folder.
 
 ### Install

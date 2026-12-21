@@ -10,7 +10,7 @@ Only genuinely new conversations get a folder; existing conversations are not mo
 
 ## Empty folders
 
-If a turn ends while the folder contains nothing except the `.dsh-session-folder.json` marker (for example, the user only says "hello"), the plugin removes the empty folder and its ASCII junction. When the conversation continues, the folder and junction are recreated during working-directory validation, before the system prompt and tools run, so the working directory never falls back to the workspace root. Any user or generated file keeps the folder after the turn.
+If a turn ends while the folder contains nothing except the `.dsh-session-folder.json` marker (for example, the user only says "hello"), the plugin removes the empty folder and its ASCII junction. When the conversation continues, the folder and junction are recreated during working-directory validation, before the system prompt and tools run, so the working directory never falls back to the workspace root. Any user or generated file keeps the folder after the turn. If DSH exits before the cleanup timer runs, resuming the conversation schedules the cleanup again.
 
 ## Non-ASCII path compatibility
 

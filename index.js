@@ -175,6 +175,17 @@ async function isConversationFolderEmpty(folder) {
   }
 }
 
+function hasUnclosedTurn(session) {
+  const log = session?.log
+  if (!Array.isArray(log)) return true
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const type = log[index]?.type
+    if (type === 'turn/end') return false
+    if (type === 'turn/start') return true
+  }
+  return false
+}
+
 async function findExistingFolder(workspacePath, sessionId) {
   let entries
   try {
@@ -697,7 +708,14 @@ async function handleAgentCreated(ctx, agent, source) {
     if (result || !create || attempt === 7) break
     await sleep(200)
   }
-  if (result) managedSessions.add(session.id)
+  if (result) {
+    managedSessions.add(session.id)
+    // If DSH exited after turn/end but before the 600 ms cleanup timer ran,
+    // the resumed session would otherwise keep its empty folder forever.
+    if (source === 'resume' && !hasUnclosedTurn(session) && !isSessionArchived(ctx, session.id)) {
+      scheduleEmptyCleanup(ctx, session.id)
+    }
+  }
 }
 
 async function handleTitle(ctx, session, event) {
