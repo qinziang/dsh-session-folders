@@ -186,6 +186,12 @@ function hasUnclosedTurn(session) {
   return false
 }
 
+function isBlankSession(session) {
+  const log = session?.log
+  if (!Array.isArray(log)) return false
+  return !log.some(event => event?.type === 'turn/start' || event?.type === 'user/message')
+}
+
 async function findExistingFolder(workspacePath, sessionId) {
   let entries
   try {
@@ -698,7 +704,11 @@ async function handleAgentCreated(ctx, agent, source) {
   const managedAlias = registry !== undefined || existingFolder !== undefined
     || (typeof previousDirectory === 'string'
       && samePath(previousDirectory, path.join(aliasRoot(), session.id)))
-  const create = source !== 'resume' || managedAlias
+  // A conversation can be created (as an empty draft) before DSH reloads its
+  // plugins, then receive its first message after the restart. Its log is
+  // still blank at agent/created, so adopt it as a new conversation too.
+  const untouchedResume = source === 'resume' && isBlankSession(session)
+  const create = source !== 'resume' || managedAlias || untouchedResume
   let result
   // A workspace added just before the first conversation may not be visible in
   // workspaceRegistry.list() yet. Retry briefly before giving up, otherwise the
