@@ -130,12 +130,27 @@ function workspaceOf(ctx, session) {
   }
   const cwd = session?.header?.cwd
   if (typeof cwd === 'string' && cwd.length > 0) {
-    const exact = list.find(workspace => samePath(workspace.path, cwd))
+    const exact = list.find(workspace => samePath(workspaceDirectory(ctx, workspace), cwd))
     if (exact) return exact
-    const containing = list.find(workspace => isInside(cwd, workspace.path))
+    const containing = list.find(workspace => {
+      const directory = workspaceDirectory(ctx, workspace)
+      return typeof directory === 'string' && isInside(cwd, directory)
+    })
     if (containing) return containing
   }
   return list.find(workspace => workspace.sessionIds?.includes?.(session.id))
+}
+
+function workspaceDirectory(ctx, workspace) {
+  if (!workspace) return undefined
+  try {
+    const id = workspace.defaultEnvironmentId
+    const value = id ? ctx?.workspaceRegistry?.environments?.mainDirectory?.(id) : undefined
+    if (typeof value === 'string' && value.length > 0) return value
+  } catch {
+    // Fall back for older registries or minimal test doubles.
+  }
+  return typeof workspace.path === 'string' ? workspace.path : undefined
 }
 
 async function isDirectory(value) {
@@ -218,11 +233,18 @@ async function findFolderAnywhere(ctx, sessionId) {
   } catch {
     return undefined
   }
-  if (registry?.workspace && !list.some(workspace => samePath(workspace?.path, registry.workspace))) {
-    list = [...list, { path: registry.workspace }]
-  }
+  const workspacePaths = []
   for (const workspace of list) {
-    const found = await findExistingFolder(workspace.path, sessionId)
+    const directory = workspaceDirectory(ctx, workspace)
+    if (directory && !workspacePaths.some(candidate => samePath(candidate, directory))) {
+      workspacePaths.push(directory)
+    }
+  }
+  if (registry?.workspace && !workspacePaths.some(candidate => samePath(candidate, registry.workspace))) {
+    workspacePaths.push(registry.workspace)
+  }
+  for (const directory of workspacePaths) {
+    const found = await findExistingFolder(directory, sessionId)
     if (found) return found
   }
   return undefined
@@ -390,7 +412,7 @@ async function pointWorkingDirectory(ctx, session, directory) {
   try {
     const current = ctx?.workingDirectory?.get?.(session)
     if (typeof current !== 'string' || !samePath(current, directory)) {
-      session.append('working-directory/change', { cwd: directory })
+      session.append('workspace-root/change', { cwd: directory })
     }
   } catch (error) {
     logger(ctx, 'warn', `dsh-session-folders: could not set effective working directory: ${String(error)}`)
@@ -409,7 +431,7 @@ async function ensureConversationFolder(ctx, session, create) {
   const sessionId = session.id
   const registry = await readSessionRegistry(sessionId)
   const workspace = workspaceOf(ctx, session)
-  const workspacePath = workspace?.path ?? registry?.workspace
+  const workspacePath = workspaceDirectory(ctx, workspace) ?? registry?.workspace
   if (!workspacePath) return undefined
   const title = titleOf(ctx, session)
   let folder = folderBySession.get(sessionId)
@@ -735,9 +757,10 @@ async function handleTitle(ctx, session, event) {
   titleBySession.set(session.id, title)
   await withLock(session.id, async () => {
     const workspace = workspaceOf(ctx, session)
-    if (!workspace) return
+    const workspacePath = workspaceDirectory(ctx, workspace)
+    if (!workspacePath) return
     let folder = folderBySession.get(session.id)
-    if (!folder || !await isDirectory(folder)) folder = await findExistingFolder(workspace.path, session.id)
+    if (!folder || !await isDirectory(folder)) folder = await findExistingFolder(workspacePath, session.id)
     if (!folder) return
     const alias = path.join(aliasRoot(), session.id)
     folder = await syncFolderName(folder, session.id, title, alias)
@@ -745,7 +768,7 @@ async function handleTitle(ctx, session, event) {
     folderBySession.set(session.id, folder)
     await writeMarker(folder, session.id, title, false, effectiveAlias)
     await writeSessionRegistry(session.id, {
-      workspace: workspace.path, folder, title, alias: effectiveAlias, archived: false,
+      workspace: workspacePath, folder, title, alias: effectiveAlias, archived: false,
     })
     await pointWorkingDirectory(ctx, session, effectiveAlias)
   })
@@ -851,6 +874,20 @@ export function apply(ctx) {
       await handleUnarchiving(ctx, payload?.sessionId)
     } catch (error) {
       logger(ctx, 'warn', `dsh-session-folders: unarchive handling failed: ${String(error)}`)
+    }
+  })
+
+  // DSH 0.4.0+ announces permanently deleted Sessions directly. Keep the
+  // session/disposed fallback below for older hosts and for dsh-session-manager.
+  ctx.on('workspace/session-deleted', async payload => {
+    const sessionIds = Array.isArray(payload?.sessionIds) ? payload.sessionIds : []
+    for (const sessionId of sessionIds) {
+      if (typeof sessionId !== 'string' || !sessionId) continue
+      try {
+        await deleteConversationFolder(ctx, sessionId)
+      } catch (error) {
+        logger(ctx, 'warn', `dsh-session-folders: deletion cleanup failed for ${sessionId}: ${String(error)}`)
+      }
     }
   })
 

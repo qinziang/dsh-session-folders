@@ -118,6 +118,7 @@ DSH 自动生成标题，或者你手动重命名对话之后，文件夹会同�
 要求：
 
 - DSH 使用 Cordis 4；
+- 已适配 DSH 0.4.0-rc.2（`defaultEnvironmentId` / `environments.mainDirectory` 与 `workspace-root/change`），并保留对 0.3.x 的 `workspace.path` 回退；
 - Node.js `^22.15.0 || >=24.0.0`；
 - Windows 推荐（隐藏属性和 junction 行为针对 Windows 实现）；其它平台会使用目录符号链接，隐藏行为可能不同。
 
@@ -125,11 +126,11 @@ DSH 自动生成标题，或者你手动重命名对话之后，文件夹会同�
 
 1. 监听 `agent/created`，跳过子代理会话；根据会话 header 的 `cwd` 找到所属工作区。
 2. 创建真实对话文件夹，写入 `.dsh-session-folder.json` 标记，并创建 ASCII junction。
-3. 通过 `session.append('working-directory/change', { cwd: alias })` 静默设置会话的有效工作目录。
+3. 通过 `session.append('workspace-root/change', { cwd: alias })` 静默设置会话的有效工作目录。
 4. 监听 `session/title`，把真实文件夹重命名为 `<新标题>-<session-id>`，并重建 junction。
 5. 监听 `working-directory/access`：在系统提示和工具读取工作目录之前，如果发现文件夹被空清理删除了，就先重建文件夹和 junction。
 6. 监听 `workspace/session-archived` 与 `workspace/session-unarchiving`，处理隐藏属性与 junction。
-7. 监听 `session/disposed`，并通过 `sessionPersistence` 和工作区登记双重确认后，执行删除清理。
+7. 在 DSH 0.4 中监听 `workspace/session-deleted`；旧版 DSH 仍监听 `session/disposed` 并通过 `sessionPersistence` 和工作区登记双重确认，执行删除清理。
 8. 把受管会话的路径、标题和 junction 写入 `%PUBLIC%\dsh-session-folders\sessions\<session-id>.json` 磁盘注册表；DSH 重启或会话恢复后，即使内存状态丢失，也能重新识别并恢复对话文件夹。
 
 插件是 Host-only 的，不注入客户端 UI，也不修改 DSH 的会话存储格式。
@@ -174,6 +175,7 @@ Install the bundle through the DSH plugin manager (or the marketplace once liste
 Requirements:
 
 - DSH with Cordis 4
+- Tested against DSH 0.4.0-rc.2; retains a fallback for the 0.3.x `workspace.path` shape
 - Node.js `^22.15.0 || >=24.0.0`
 - Windows recommended for the hidden-attribute and junction behavior; other platforms use directory symlinks and may have different hiding behavior.
 
